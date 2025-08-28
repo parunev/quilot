@@ -1,8 +1,10 @@
 package com.quilot.ui.history;
 
+import com.quilot.audio.ouput.AudioOutputService;
 import com.quilot.db.dao.InterviewDao;
 import com.quilot.db.model.Interview;
-import com.quilot.audio.ouput.AudioOutputService;
+import com.quilot.exceptions.DatabaseCredentialsException;
+import com.quilot.ui.help.DatabaseSetupDialog;
 import com.quilot.utils.Logger;
 import lombok.Getter;
 
@@ -26,9 +28,11 @@ public class InterviewHistoryDialog extends JDialog {
     private final JButton viewButton;
     private final JButton deleteButton;
     private final JButton closeButton;
+    private final Frame owner;
 
     public InterviewHistoryDialog(Frame owner, InterviewDao interviewDao, AudioOutputService audioOutputService) {
         super(owner, "Interview History", true);
+        this.owner = owner;
         this.interviewDao = interviewDao;
         this.audioOutputService = audioOutputService;
         this.interviewList = new JList<>();
@@ -56,28 +60,20 @@ public class InterviewHistoryDialog extends JDialog {
             }
         });
 
-        JScrollPane scrollPane = new JScrollPane(interviewList);
-        JPanel buttonPanel = getJPanel();
-
-        add(new JLabel("Double-click an interview to view details."), BorderLayout.NORTH);
-        add(scrollPane, BorderLayout.CENTER);
-        add(buttonPanel, BorderLayout.SOUTH);
-    }
-
-    private JPanel getJPanel() {
-        JButton viewButton = new JButton("View Selected");
-        JButton deleteButton = new JButton("Delete Selected");
-        JButton closeButton = new JButton("Close");
-
+        // Add action listeners to the instance fields
         viewButton.addActionListener(_ -> viewSelectedInterview());
         deleteButton.addActionListener(_ -> deleteSelectedInterview());
         closeButton.addActionListener(_ -> dispose());
 
+        JScrollPane scrollPane = new JScrollPane(interviewList);
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
         buttonPanel.add(deleteButton);
         buttonPanel.add(viewButton);
         buttonPanel.add(closeButton);
-        return buttonPanel;
+
+        add(new JLabel("Double-click an interview to view details."), BorderLayout.NORTH);
+        add(scrollPane, BorderLayout.CENTER);
+        add(buttonPanel, BorderLayout.SOUTH);
     }
 
     private void loadInterviews() {
@@ -86,13 +82,33 @@ public class InterviewHistoryDialog extends JDialog {
             DefaultListModel<Interview> model = new DefaultListModel<>();
             interviews.forEach(model::addElement);
             interviewList.setModel(model);
+        } catch (DatabaseCredentialsException e) {
+            Logger.error("Failed to load history due to corrupt or missing credentials.", e);
+            int response = JOptionPane.showConfirmDialog(this,
+                    """
+                            Could not load history because the stored database password is corrupt or missing.
+                            Would you like to set up the database credentials again?""",
+                    "Database Credentials Error",
+                    JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE);
+
+            if (response == JOptionPane.YES_OPTION) {
+                DatabaseSetupDialog setupDialog = new DatabaseSetupDialog(owner);
+                setupDialog.setVisible(true);
+                if (setupDialog.wasSetupSuccessful()) {
+                    loadInterviews(); // Retry loading
+                }
+            }
         } catch (SQLException e) {
             Logger.error("Failed to load interview history.", e);
             JOptionPane.showMessageDialog(this, "Could not load interview history:\n" + e.getMessage(), "Database Error", JOptionPane.ERROR_MESSAGE);
         }
     }
 
-    private void viewSelectedInterview() {
+    /**
+     * Opens the review dialog for the selected interview. Now public for testability.
+     */
+    public void viewSelectedInterview() {
         Interview selected = interviewList.getSelectedValue();
         if (selected != null) {
             InterviewReviewDialog reviewDialog = new InterviewReviewDialog(this, selected, interviewDao, audioOutputService);
@@ -101,9 +117,9 @@ public class InterviewHistoryDialog extends JDialog {
     }
 
     /**
-     * Deletes the currently selected interview after user confirmation.
+     * Deletes the currently selected interview after user confirmation. Now public for testability.
      */
-    private void deleteSelectedInterview() {
+    public void deleteSelectedInterview() {
         Interview selected = interviewList.getSelectedValue();
         if (selected == null) {
             JOptionPane.showMessageDialog(this, "Please select an interview to delete.", "No Selection", JOptionPane.WARNING_MESSAGE);

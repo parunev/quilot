@@ -245,11 +245,12 @@ public class MainFrame extends JFrame {
                 DatabaseSetupDialog setupDialog = new DatabaseSetupDialog(this);
                 setupDialog.setVisible(true);
                 if (!setupDialog.wasSetupSuccessful()) {
-                    askForDatabaseSetup = false; // Don't ask again this session
+                    askForDatabaseSetup = false;
                     appendToLogArea("Database setup was not completed. Proceeding without saving.");
+                    return false;
                 }
             } else {
-                askForDatabaseSetup = false; // User declined, don't ask again
+                askForDatabaseSetup = false;
                 appendToLogArea("Interview history disabled for this session.");
             }
         }
@@ -284,6 +285,23 @@ public class MainFrame extends JFrame {
                     appendToLogArea(errorMessage);
                 }
             });
+        } catch (SQLException ex) {
+            Logger.error("Failed to start recording due to a database issue.", ex);
+            int response = JOptionPane.showConfirmDialog(this,
+                    """
+                            Could not connect to the database. It seems the setup is incomplete or was corrupted. Would you like to run the database setup again?""",
+                    "Database Setup Incomplete",
+                    JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE);
+
+            if (response == JOptionPane.YES_OPTION) {
+                DatabaseManager.clearCredentials();
+                DatabaseSetupDialog setupDialog = new DatabaseSetupDialog(this);
+                setupDialog.setVisible(true);
+                if (setupDialog.wasSetupSuccessful()) {
+                    handleStartRecording();
+                }
+            }
         } catch (AudioDeviceException | STTException ex) {
             updateStatus("Error: Failed to start session.", StatusBar.StatusType.ERROR);
             JOptionPane.showMessageDialog(this, "Could not start session:\n" + ex.getMessage(), "Session Error", JOptionPane.ERROR_MESSAGE);
@@ -353,12 +371,15 @@ public class MainFrame extends JFrame {
     /**
      * Creates a new interview record in the database and stores its ID.
      */
-    private void createNewInterviewRecord() {
+    private void createNewInterviewRecord() throws SQLException {
         try {
             String title = "Interview - " + java.time.LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
             currentInterviewId = interviewDao.createNewInterview(title);
             appendToLogArea("Started new interview session. Saving to database with ID: " + currentInterviewId);
         } catch (SQLException e) {
+            if (e.getMessage() != null && e.getMessage().toLowerCase().contains("unknown database")) {
+                throw e;
+            }
             currentInterviewId = -1;
             appendToLogArea("WARNING: Could not create interview record in database. History will not be saved. Error: " + e.getMessage());
         }
@@ -404,7 +425,7 @@ public class MainFrame extends JFrame {
                     updateStatus("Error: Failed to save audio recording.", StatusBar.StatusType.ERROR);
                     appendToLogArea("DB_ERROR: Failed to save full audio recording: " + e.getMessage());
                 } finally {
-                    currentInterviewId = -1; // End the session
+                    currentInterviewId = -1;
                 }
             } else {
                 updateStatus("Ready.", StatusBar.StatusType.INFO);

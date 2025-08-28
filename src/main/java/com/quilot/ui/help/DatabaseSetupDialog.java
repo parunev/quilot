@@ -1,6 +1,7 @@
 package com.quilot.ui.help;
 
 import com.quilot.db.DatabaseManager;
+import com.quilot.exceptions.EncryptionException;
 import com.quilot.utils.Logger;
 import lombok.Getter;
 
@@ -68,7 +69,7 @@ public class DatabaseSetupDialog extends JDialog {
 
     /**
      * Handles the setup button click event.
-     * Attempts to create the database schema and save credentials.
+     * Attempts to create the database schema and then save credentials.
      */
     private void onSetup() {
         String user = userField.getText().trim();
@@ -80,16 +81,23 @@ public class DatabaseSetupDialog extends JDialog {
         }
 
         try {
-            // This will create the database and tables using the provided credentials
             DatabaseManager.setupDatabaseSchema(user, password);
-            // If successful, save the credentials for future sessions
             DatabaseManager.saveCredentials(user, password);
+
             setupSuccessful = true;
             JOptionPane.showMessageDialog(this, "Database setup successful! Interview history is now enabled.", "Success", JOptionPane.INFORMATION_MESSAGE);
             dispose();
         } catch (SQLException ex) {
             Logger.error("Database setup failed.", ex);
             JOptionPane.showMessageDialog(this, "Database setup failed:\n" + ex.getMessage(), "Database Error", JOptionPane.ERROR_MESSAGE);
+            setupSuccessful = false;
+        } catch (EncryptionException ex) {
+            Logger.error("Could not save credentials due to an internal security error.", ex);
+            JOptionPane.showMessageDialog(this,
+                    "Could not securely save your password due to a system-level encryption error.\n" +
+                            "Please check the application logs for more details.",
+                    "Security Error",
+                    JOptionPane.ERROR_MESSAGE);
             setupSuccessful = false;
         }
     }

@@ -1,6 +1,7 @@
 package com.quilot.ui.help;
 
 import com.quilot.db.DatabaseManager;
+import com.quilot.exceptions.EncryptionException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -12,9 +13,9 @@ import javax.swing.*;
 import java.sql.SQLException;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.*;
 
 /**
  * Unit tests for the {@link DatabaseSetupDialog}.
@@ -73,5 +74,19 @@ class DatabaseSetupDialogTest {
         assertDoesNotThrow(() -> dialog.getSetupButton().doClick());
 
         mockedDatabaseManager.verify(() -> DatabaseManager.saveCredentials(anyString(), anyString()), never());
+        assertFalse(dialog.wasSetupSuccessful(), "Setup should be marked as unsuccessful.");
+    }
+
+    @Test
+    @DisplayName("Should handle EncryptionException and not mark setup as successful")
+    void onSetup_WhenEncryptionFails_HandlesExceptionGracefully() {
+        dialog.getUserField().setText("testuser");
+        dialog.getPasswordField().setText("testpass");
+
+        mockedDatabaseManager.when(() -> DatabaseManager.saveCredentials("testuser", "testpass"))
+                .thenThrow(new EncryptionException("Test encryption error", null));
+
+        assertDoesNotThrow(() -> dialog.getSetupButton().doClick());
+        assertFalse(dialog.wasSetupSuccessful(), "Setup should be marked as unsuccessful on encryption failure.");
     }
 }

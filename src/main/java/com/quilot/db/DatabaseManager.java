@@ -1,5 +1,8 @@
 package com.quilot.db;
 
+import com.quilot.exceptions.DatabaseCredentialsException;
+import com.quilot.exceptions.EncryptionException;
+import com.quilot.utils.EncryptionService;
 import com.quilot.utils.Logger;
 import lombok.NoArgsConstructor;
 
@@ -50,8 +53,9 @@ public class DatabaseManager {
         if (currentUser == null || currentPassword == null) {
             loadCredentials();
         }
-        if (currentUser == null) {
-            throw new SQLException("Database credentials are not set.");
+
+        if (currentUser == null || currentPassword == null) {
+            throw new DatabaseCredentialsException("Database credentials are not set or failed to decrypt.");
         }
 
         if (connection == null || connection.isClosed()) {
@@ -75,56 +79,67 @@ public class DatabaseManager {
             try {
                 if (!connection.isClosed()) {
                     connection.close();
-                    Logger.info("Database connection closed.");
                 }
             } catch (SQLException e) {
                 Logger.error("Failed to close the database connection.", e);
+            } finally {
+                connection = null;
             }
         }
     }
 
     /**
-     * Reads the schema.sql file and executes it to set up the database and tables.
-     * This method uses the provided credentials to connect to the server.
+     * Sets up the database and tables in a robust, two-stage process.
+     * After setup, it establishes the main application connection.
      *
      * @param user The MySQL username.
      * @param password The MySQL password.
-     * @throws SQLException if the schema setup fails.
+     * @throws SQLException if any stage of the schema setup fails.
      */
     public static void setupDatabaseSchema(String user, String password) throws SQLException {
-        try (Connection conn = DriverManager.getConnection(DB_HOST, user, password);
-             Statement stmt = conn.createStatement()) {
+        try (Connection serverConnection = DriverManager.getConnection(DB_HOST, user, password);
+             Statement stmt = serverConnection.createStatement()) {
+            Logger.info("Connecting to MySQL server to ensure database exists...");
+            stmt.executeUpdate("CREATE DATABASE IF NOT EXISTS " + DB_NAME);
+            Logger.info("Database '" + DB_NAME + "' is ready.");
+        } catch (SQLException e) {
+            Logger.error("Failed to connect to MySQL server or create database.", e);
+            throw new SQLException("Could not create database. Please check server status and user permissions.", e);
+        }
 
-            Logger.info("Reading database schema script...");
+        try (Connection dbConnection = DriverManager.getConnection(DB_URL, user, password);
+             Statement stmt = dbConnection.createStatement()) {
+
+            Logger.info("Connecting to '" + DB_NAME + "' to create tables...");
             InputStream is = DatabaseManager.class.getResourceAsStream("/schema.sql");
             if (is == null) {
-                Logger.error("Could not find schema.sql in resources. Make sure it's in src/main/resources.");
-                throw new SQLException("Database schema file not found.");
+                throw new SQLException("Could not find schema.sql resource file.");
             }
 
-            String sqlScript;
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
-                sqlScript = reader.lines().collect(Collectors.joining("\n"));
-            }
+            String sqlScript = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))
+                    .lines().collect(Collectors.joining("\n"));
 
-            String[] statements = sqlScript.split(";");
-
-            Logger.info("Executing database schema setup...");
-            for (String statement : statements) {
-                if (statement.trim().isEmpty()) {
-                    continue;
+            for (String statement : sqlScript.split(";")) {
+                if (!statement.trim().isEmpty()) {
+                    if (statement.trim().toLowerCase().startsWith("create database") || statement.trim().toLowerCase().startsWith("use ")) {
+                        continue;
+                    }
+                    stmt.execute(statement);
                 }
-                stmt.execute(statement);
             }
-            Logger.info("Database schema created successfully.");
-        } catch (Exception e) {
-            Logger.error("Failed to execute database schema setup.", e);
-            throw new SQLException("Could not set up database schema. Please check credentials and server status.", e);
+            Logger.info("Tables created successfully within '" + DB_NAME + "'.");
+
+            stmt.execute("SET GLOBAL max_allowed_packet=268435456;");
+            Logger.info("Set GLOBAL max_allowed_packet to 256MB.");
+
+        } catch (SQLException e) {
+            Logger.error("Failed to create tables within the database.", e);
+            throw new SQLException("Could not create tables. Please check the schema.sql file and user permissions.", e);
         }
     }
 
     /**
-     * Saves the user's database credentials and enabled status to preferences.
+     * Saves the user's database credentials. The password is encrypted before being saved.
      *
      * @param user The username to save.
      * @param password The password to save.
@@ -132,20 +147,56 @@ public class DatabaseManager {
     public static void saveCredentials(String user, String password) {
         Preferences prefs = Preferences.userRoot().node(PREF_NODE_NAME);
         prefs.put(PREF_DB_USER, user);
-        prefs.put(PREF_DB_PASSWORD, password); // Note: Storing passwords in preferences is not secure for production apps.
-        prefs.putBoolean(PREF_DB_ENABLED, true);
-        currentUser = user;
-        currentPassword = password;
-        Logger.info("Database credentials and enabled status saved.");
+
+        try {
+            String encryptedPassword = EncryptionService.encrypt(password);
+            prefs.put(PREF_DB_PASSWORD, encryptedPassword);
+            prefs.putBoolean(PREF_DB_ENABLED, true);
+            currentUser = user;
+            currentPassword = password;
+            Logger.info("Database credentials saved securely.");
+        } catch (EncryptionException e) {
+            Logger.error("Could not save credentials due to encryption failure.", e);
+            throw e;
+        }
     }
 
     /**
-     * Loads database credentials from preferences into the static fields.
+     * Loads and decrypts database credentials from preferences.
      */
     public static void loadCredentials() {
         Preferences prefs = Preferences.userRoot().node(PREF_NODE_NAME);
         currentUser = prefs.get(PREF_DB_USER, null);
-        currentPassword = prefs.get(PREF_DB_PASSWORD, null);
+        String encryptedPassword = prefs.get(PREF_DB_PASSWORD, null);
+
+        if (encryptedPassword != null) {
+            try {
+                currentPassword = EncryptionService.decrypt(encryptedPassword);
+            } catch (EncryptionException e) {
+                Logger.error("Failed to decrypt stored password. It might be corrupted.", e);
+                currentPassword = null;
+            }
+        }
+    }
+
+    /**
+     * Clears all stored database credentials and disables the feature flag.
+     * This is used to force a re-setup when the configuration is corrupt.
+     */
+    public static void clearCredentials() {
+        Preferences prefs = Preferences.userRoot().node(PREF_NODE_NAME);
+        try {
+            prefs.remove(PREF_DB_USER);
+            prefs.remove(PREF_DB_PASSWORD);
+            prefs.remove(PREF_DB_ENABLED);
+            prefs.flush();
+            currentUser = null;
+            currentPassword = null;
+            closeConnection();
+            Logger.info("Database credentials and enabled status have been cleared.");
+        } catch (Exception e) {
+            Logger.error("Failed to clear database preferences.", e);
+        }
     }
 
     /**
